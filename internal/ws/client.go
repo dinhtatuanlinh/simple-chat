@@ -2,9 +2,13 @@ package ws
 
 import (
 	"encoding/json"
+	"errors"
+	"github.com/dinhtatuanlinh/simple-chat/internal/policy"
+	"strings"
 	"time"
 
 	"github.com/dinhtatuanlinh/simple-chat/internal/model"
+	"github.com/dinhtatuanlinh/simple-chat/internal/validation"
 	"github.com/gorilla/websocket"
 )
 
@@ -52,6 +56,7 @@ func (c *Client) readPump() {
 	})
 
 	for {
+		// receive message
 		mt, data, err := c.conn.ReadMessage()
 		if err != nil {
 			// Normal close or network error ends the loop
@@ -64,6 +69,11 @@ func (c *Client) readPump() {
 		}
 		var in model.InMessage
 		if err := json.Unmarshal(data, &in); err != nil {
+			continue
+		}
+		// Apply the SAME validation as HTTP:
+		if err := validateInMessage(in); err != nil {
+			// optionally send an error frame to client, then continue or close.
 			continue
 		}
 		// inside the for loop after json.Unmarshal(data, &in)
@@ -99,6 +109,7 @@ func (c *Client) writePump() {
 				return
 			}
 			// Write the message as a text frame
+			// send message
 			if err := c.conn.WriteMessage(websocket.TextMessage, msg); err != nil {
 				return
 			}
@@ -112,3 +123,25 @@ func (c *Client) writePump() {
 	}
 }
 func now() time.Time { return time.Now().UTC() }
+
+func validateInMessage(in model.InMessage) error {
+	// reuse validator and business checks
+	if err := validation.V.Struct(in); err != nil {
+		return err
+	}
+	if err := validation.ValidateMessageText(strings.TrimSpace(in.Text)); err != nil {
+		return err
+	}
+	if len(in.Attachments) > policy.MaxAttachments {
+		return errors.New("too many attachments")
+	}
+	if len(in.MentionUserIDs) > policy.MaxMentions {
+		return errors.New("too many mentions")
+	}
+	for _, a := range in.Attachments {
+		if err := validation.ValidateAttachmentsMimeAndSize(validation.WSAttachment{InAttachment: a}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
